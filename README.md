@@ -1,7 +1,8 @@
 # HDMI Viewer
 
 Shows, measures and records a USB HDMI capture stick on Windows 10/11. One `hdmiview.exe`, nothing to
-install. Build: `build.cmd` (MinGW-w64).
+install. Get it from [Releases](https://github.com/WacKEDmaN/hdmiview/releases/latest): unzip it into a folder of its own
+and run it (it keeps its settings and recordings there). Or build it: `build.cmd` (MinGW-w64).
 
 - It finds the capture stick by itself and never opens a webcam unless you pick one.
 - Sticks with MacroSilicon's MS2109 chip also say what comes in at their HDMI socket (size, rate, dot
