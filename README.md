@@ -4,6 +4,8 @@ Shows, measures and records **USB HDMI capture sticks and webcams** on Windows 1
 install. Get it from [Releases](https://github.com/WacKEDmaN/hdmiview/releases/latest): unzip it into a folder of its own
 and run it (it keeps its settings and recordings there). Or build it: `build.cmd` (MinGW-w64).
 
+![The viewer showing a capture stick's picture: the Ultraboost card for the Amstrad CPC, playing music](images/viewer.png)
+
 - **Webcams work too**, by themselves or together with a capture stick in one scene: pick one in the Input menu, and
   **D** has its picture size, brightness, focus, exposure and the rest.
 - It finds a capture stick by itself. A webcam is never opened unless you pick it, or put it in a scene.
@@ -42,6 +44,8 @@ the colour detail) stays inside a dot.
 A video playing goes through the same picture as the capture: its shape, zoom, crop, colours, screenshots,
 GIFs and `--frames` all work on it, and R (or the red button) records what plays with the video settings, its
 sound too: a way to turn H.264 into HEVC, or to enlarge. A paused video records nothing until it plays.
+
+![The video settings window, dark and light](images/settings.png)
 
 ## Scene: several devices at once
 
