@@ -1,4 +1,4 @@
-// HDMI Viewer - shows, measures and records a USB HDMI capture device (Windows 10/11, one .exe).
+// HDMI Viewer - shows, measures and records a USB HDMI capture device or a webcam (Windows 10/11, one .exe).
 //
 // Media Foundation reads the picture, WASAPI the sound, Direct2D draws everything (picture, status
 // line and messages in one go, so nothing flickers). MacroSilicon sticks (MS2109) also say what
@@ -29,6 +29,9 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
+#include <vssym32.h>
 #include <shellapi.h>
 #include <d2d1.h>
 #include <d3d11.h>
@@ -64,7 +67,7 @@ extern "C" {
 #include <string>
 #include <thread>
 #include <vector>
-#define VERSION L"1.0"
+#define VERSION L"1.1"
 
 template <class T> struct Com {
     T* p = nullptr;
@@ -1443,6 +1446,7 @@ struct Settings {
     int bright = 0, contrast = 100, colour = 100, gamma = 100;
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT, w = 1120, h = 860;
     int vcodec = 0, vrc = 0, vmbit = 10, vqual = 70, vspeed = 50, vkey = 2, vbf = -1, vprof = 2, vhw = 1, vscale = 1, vaudio = 3;   // video recording (EncOpt)
+    int theme = 0;                              // 0 as Windows is set, 1 light, 2 dark
 } set_;
 static const struct { const wchar_t* name; int Settings::* v; int lo, hi; } SAVED[] = {
     { L"shape", &Settings::shape, 0, SHAPES - 1 }, { L"zoom", &Settings::zoom, 0, ZOOMS - 1 }, { L"smooth", &Settings::smooth, 0, 1 }, { L"crop", &Settings::crop, 0, 1 },
@@ -1454,7 +1458,8 @@ static const struct { const wchar_t* name; int Settings::* v; int lo, hi; } SAVE
     { L"w", &Settings::w, 320, 16000 }, { L"h", &Settings::h, 240, 16000 },
     { L"codec", &Settings::vcodec, 0, 1 }, { L"ratecontrol", &Settings::vrc, 0, 3 }, { L"mbit", &Settings::vmbit, 1, 100 }, { L"quality", &Settings::vqual, 1, 100 },
     { L"speed", &Settings::vspeed, 0, 100 }, { L"keyframe", &Settings::vkey, 0, 10 }, { L"bframes", &Settings::vbf, -1, 3 }, { L"profile", &Settings::vprof, 0, 2 },
-    { L"hardware", &Settings::vhw, 0, 1 }, { L"enlarge", &Settings::vscale, 1, 4 }, { L"audio", &Settings::vaudio, 0, 3 } };
+    { L"hardware", &Settings::vhw, 0, 1 }, { L"enlarge", &Settings::vscale, 1, 4 }, { L"audio", &Settings::vaudio, 0, 3 },
+    { L"theme", &Settings::theme, 0, 2 } };
 static HWND wnd, adj;
 static bool full, frozen;
 static FrameP still;
@@ -1488,6 +1493,154 @@ static void save() {
     wr(L"fps100", fmt(L"%d", (int)std::lround(cap.wantFps * 100))); wr(L"kind", subName(cap.wantSub));
 }
 static void say(const std::wstring& s, int ms = 2500) { note = s; noteUntil = GetTickCount64() + (ULONGLONG)ms; InvalidateRect(wnd, nullptr, FALSE); }
+
+// ---------------------------------------------------------------- light or dark, as Windows is set
+// The picture, its buttons and the status line are always dark. This is for the rest: the title bar (DWM), the menus
+// (uxtheme's functions 133-136 by number: Windows has no named ones for a desktop program), the menu bar (its two
+// drawing messages, not documented either) and the settings windows. Where one is missing that part stays light.
+static bool dark;
+static const COLORREF DK_BACK = RGB(0x20, 0x20, 0x24), DK_TEXT = RGB(0xF0, 0xF0, 0xF0), DK_GREY = RGB(0x88, 0x88, 0x90), DK_HOT = RGB(0x3A, 0x3A, 0x42), DK_LINE = RGB(0x60, 0x60, 0x68);
+static HBRUSH darkBrush() { static HBRUSH b = CreateSolidBrush(DK_BACK); return b; }
+static void fill(HDC dc, const RECT& r, COLORREF c) { SetDCBrushColor(dc, c); FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH)); }
+static bool windowsDark() {
+    HIGHCONTRASTW hc = { sizeof hc, 0, nullptr };
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof hc, &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON)) return false;   // (its own colours)
+    DWORD v = 1, n = sizeof v;
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &n);
+    return v == 0;
+}
+static FARPROC uxFn(int ordinal) {              // (these numbers since Windows 10 1903)
+    static const HMODULE ux = [] {
+        OSVERSIONINFOW v{}; v.dwOSVersionInfoSize = sizeof v;
+        if (const HMODULE nt = GetModuleHandleW(L"ntdll.dll")) if (const FARPROC f = GetProcAddress(nt, "RtlGetVersion")) ((LONG(WINAPI*)(OSVERSIONINFOW*))(void*)f)(&v);
+        return v.dwBuildNumber >= 18362 ? LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32) : nullptr;
+    }();
+    return ux ? GetProcAddress(ux, MAKEINTRESOURCEA(ordinal)) : nullptr;
+}
+static BOOL CALLBACK themeChild(HWND k, LPARAM) {
+    wchar_t c[40] = L"";
+    GetClassNameW(k, c, 40);
+    if (const FARPROC f = uxFn(133)) ((bool(WINAPI*)(HWND, bool))(void*)f)(k, dark);
+    const bool combo = !_wcsicmp(c, L"ComboBox");
+    SetWindowTheme(k, !dark || !_wcsicmp(c, TRACKBAR_CLASSW) ? nullptr : combo ? L"DarkMode_CFD" : L"DarkMode_Explorer", nullptr);
+    if (combo) {                                // (its list is a window of its own: the scroll bar)
+        COMBOBOXINFO ci{}; ci.cbSize = sizeof ci;
+        if (GetComboBoxInfo(k, &ci) && ci.hwndList) SetWindowTheme(ci.hwndList, dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+    }
+    return TRUE;
+}
+static void themeWindow(HWND h) {
+    const BOOL on = dark;
+    if (FAILED(DwmSetWindowAttribute(h, 20, &on, sizeof on))) DwmSetWindowAttribute(h, 19, &on, sizeof on);   // (immersive dark mode; 19 before Windows 10 2004)
+    if (const FARPROC f = uxFn(133)) ((bool(WINAPI*)(HWND, bool))(void*)f)(h, dark);
+    EnumChildWindows(h, themeChild, 0);
+}
+static BOOL CALLBACK themeAgain(HWND h, LPARAM) {
+    themeWindow(h);
+    SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+    return TRUE;
+}
+static void reopenLists();
+static void readTheme() {                       // at the start, and whenever Windows' setting changes
+    const bool was = dark;
+    dark = set_.theme == 2 || (set_.theme == 0 && windowsDark());
+    if (const FARPROC f = uxFn(135)) ((int(WINAPI*)(int))(void*)f)(set_.theme == 0 ? 1 : dark ? 2 : 3);   // (as Windows, always dark, always light)
+    if (const FARPROC f = uxFn(136)) ((void(WINAPI*)())(void*)f)();
+    EnumThreadWindows(GetCurrentThreadId(), themeAgain, 0);
+    if (was != dark) reopenLists();
+}
+// a label greyed out: by its colour (one that is disabled Windows writes twice, a dot apart, on dark)
+static void greyLabel(HWND k, bool on) { if (on) RemovePropW(k, L"grey"); else SetPropW(k, L"grey", (HANDLE)1); InvalidateRect(k, nullptr, TRUE); }
+// a settings window's messages: true when this answered it
+static bool themed(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& r) {
+    if (m == WM_CREATE) { themeWindow(h); return false; }
+    const bool grey = m == WM_CTLCOLORSTATIC && GetPropW((HWND)l, L"grey");
+    if (!dark) {
+        if (!grey) return false;
+        SetTextColor((HDC)w, GetSysColor(COLOR_GRAYTEXT)); SetBkColor((HDC)w, GetSysColor(COLOR_BTNFACE)); r = (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
+        return true;
+    }
+    switch (m) {
+    case WM_ERASEBKGND: { RECT c; GetClientRect(h, &c); FillRect((HDC)w, &c, darkBrush()); r = 1; return true; }
+    case WM_CTLCOLORSTATIC: case WM_CTLCOLORBTN: case WM_CTLCOLORLISTBOX: case WM_CTLCOLOREDIT:
+        SetTextColor((HDC)w, grey ? DK_GREY : DK_TEXT); SetBkColor((HDC)w, DK_BACK); r = (LRESULT)darkBrush(); return true;
+    case WM_NOTIFY: {
+        const NMHDR* n = (const NMHDR*)l;
+        if (n->code != (UINT)NM_CUSTOMDRAW) return false;
+        const NMCUSTOMDRAW* cd = (const NMCUSTOMDRAW*)l;
+        wchar_t c[40] = L"";
+        GetClassNameW(n->hwndFrom, c, 40);
+        if (!_wcsicmp(c, TRACKBAR_CLASSW)) {    // a slider's groove (white by itself)
+            if (cd->dwDrawStage == CDDS_PREPAINT) { r = CDRF_NOTIFYITEMDRAW; return true; }
+            if (cd->dwDrawStage == CDDS_ITEMPREPAINT && cd->dwItemSpec == TBCD_CHANNEL) { fill(cd->hdc, cd->rc, DK_LINE); r = CDRF_SKIPDEFAULT; return true; }
+            return false;
+        }
+        if (_wcsicmp(c, L"Button") || (GetWindowLongW(n->hwndFrom, GWL_STYLE) & BS_TYPEMASK) != BS_AUTOCHECKBOX || cd->dwDrawStage != CDDS_PREPAINT) return false;
+        const HTHEME t = OpenThemeData(n->hwndFrom, L"Button");   // a tick box: Windows writes its text black
+        if (!t) return false;
+        const bool on = SendMessageW(n->hwndFrom, BM_GETCHECK, 0, 0) == BST_CHECKED, off = !IsWindowEnabled(n->hwndFrom);
+        const int st = (on ? CBS_CHECKEDNORMAL : CBS_UNCHECKEDNORMAL) + (off ? 3 : cd->uItemState & CDIS_SELECTED ? 2 : cd->uItemState & CDIS_HOT ? 1 : 0);
+        RECT a = cd->rc;
+        FillRect(cd->hdc, &a, darkBrush());
+        SIZE z = { 13, 13 };
+        GetThemePartSize(t, cd->hdc, BP_CHECKBOX, st, nullptr, TS_DRAW, &z);
+        RECT b = { a.left, a.top + (a.bottom - a.top - z.cy) / 2, a.left + z.cx, 0 };
+        b.bottom = b.top + z.cy;
+        DrawThemeBackground(t, cd->hdc, BP_CHECKBOX, st, &b, nullptr);
+        CloseThemeData(t);
+        wchar_t s[100] = L"";
+        GetWindowTextW(n->hwndFrom, s, 100);
+        a.left = b.right + z.cx / 4;
+        SetBkMode(cd->hdc, TRANSPARENT); SetTextColor(cd->hdc, off ? DK_GREY : DK_TEXT);
+        DrawTextW(cd->hdc, s, -1, &a, DT_SINGLELINE | DT_VCENTER);
+        if (cd->uItemState & CDIS_FOCUS) { RECT f = a; DrawTextW(cd->hdc, s, -1, &f, DT_SINGLELINE | DT_CALCRECT); f.top = a.top; f.bottom = a.bottom; f.left--; f.right++; DrawFocusRect(cd->hdc, &f); }
+        r = CDRF_SKIPDEFAULT;
+        return true;
+    }
+    }
+    return false;
+}
+// the main window's menu bar: Windows asks for its background and each of its words with these
+#define WM_UAHDRAWMENU 0x0091
+#define WM_UAHDRAWMENUITEM 0x0092
+struct UahMenu { HMENU menu; HDC dc; DWORD flags; };
+struct UahItem { DRAWITEMSTRUCT dis; UahMenu um; int pos; };
+static bool themedBar(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& r) {
+    if (!dark) return false;
+    if (m == WM_UAHDRAWMENU) {
+        MENUBARINFO mb{}; mb.cbSize = sizeof mb;
+        RECT f;
+        if (!GetMenuBarInfo(h, OBJID_MENU, 0, &mb) || !GetWindowRect(h, &f)) return false;
+        RECT b = mb.rcBar;
+        OffsetRect(&b, -f.left, -f.top);
+        FillRect(((const UahMenu*)l)->dc, &b, darkBrush());
+        r = 0; return true;
+    }
+    if (m == WM_UAHDRAWMENUITEM) {
+        UahItem* u = (UahItem*)l;
+        wchar_t s[80] = L"";
+        MENUITEMINFOW mi{}; mi.cbSize = sizeof mi; mi.fMask = MIIM_STRING; mi.dwTypeData = s; mi.cch = 79;
+        GetMenuItemInfoW(u->um.menu, (UINT)u->pos, TRUE, &mi);
+        const UINT st = u->dis.itemState;
+        fill(u->um.dc, u->dis.rcItem, st & (ODS_HOTLIGHT | ODS_SELECTED) ? DK_HOT : DK_BACK);
+        const HTHEME t = OpenThemeData(h, L"Menu");
+        DTTOPTS o{}; o.dwSize = sizeof o; o.dwFlags = DTT_TEXTCOLOR; o.crText = st & (ODS_GRAYED | ODS_DISABLED | ODS_INACTIVE) ? DK_GREY : DK_TEXT;
+        const DWORD fl = DT_CENTER | DT_SINGLELINE | DT_VCENTER | (st & ODS_NOACCEL ? DT_HIDEPREFIX : 0);
+        if (t) { DrawThemeTextEx(t, u->um.dc, MENU_BARITEM, MBI_NORMAL, s, -1, fl, &u->dis.rcItem, &o); CloseThemeData(t); }
+        r = 0; return true;
+    }
+    if ((m == WM_NCPAINT || m == WM_NCACTIVATE) && GetMenu(h)) {   // (and the light line under it)
+        r = DefWindowProcW(h, m, w, l);
+        RECT c, f;
+        GetClientRect(h, &c); MapWindowPoints(h, nullptr, (POINT*)&c, 2); GetWindowRect(h, &f);
+        OffsetRect(&c, -f.left, -f.top);
+        c.bottom = c.top; c.top--;
+        if (const HDC dc = GetWindowDC(h)) { FillRect(dc, &c, darkBrush()); ReleaseDC(h, dc); }
+        return true;
+    }
+    return false;
+}
 
 // ---------------------------------------------------------------- the picture's shape
 // What is not black, looked for a few times a second. It grows at once; it shrinks when the smaller box
@@ -2382,6 +2535,7 @@ static void resetAll() {
     if (adj) showSliders();
 }
 static LRESULT CALLBACK adjProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (LRESULT r; themed(h, m, w, l, r)) return r;
     switch (m) {
     case WM_HSCROLL:
         for (int i = 0; i < SLIDERS; i++) if ((HWND)l == slT[i]) { set_.*SL[i].v = SL[i].lo + (int)SendMessageW(slT[i], TBM_GETPOS, 0, 0); showSliders(i); }
@@ -2424,6 +2578,7 @@ static void openAdjust() {
     }
     HWND b = CreateWindowExW(0, L"BUTTON", L"Reset", WS_CHILD | WS_VISIBLE | WS_TABSTOP, z(14), z(rows * rh + 16), z(90), z(28), adj, (HMENU)(UINT_PTR)ID_RESET, hi, nullptr);
     SendMessageW(b, WM_SETFONT, (WPARAM)f, 0);
+    themeWindow(adj);
     showSliders();
 }
 // the Video settings window: lists and sliders, saved in hdmiview.ini, used from the next recording
@@ -2457,15 +2612,16 @@ static void showVideo() {
         SetWindowTextW(vL[i], vText(i).c_str());
     }
     const bool rate = set_.vrc == 1 || set_.vrc == 2;
-    for (int i : { 2 }) { EnableWindow(vC[i], rate); EnableWindow(vL[i], rate); }
-    for (int i : { 3 }) { EnableWindow(vC[i], set_.vrc == 3); EnableWindow(vL[i], set_.vrc == 3); }
-    EnableWindow(vC[6], set_.vcodec == 0); EnableWindow(vL[6], set_.vcodec == 0);
-    EnableWindow(vC[8], set_.vcodec == 0); EnableWindow(vL[8], set_.vcodec == 0);
+    for (int i : { 2 }) { EnableWindow(vC[i], rate); greyLabel(vL[i], rate); }
+    for (int i : { 3 }) { EnableWindow(vC[i], set_.vrc == 3); greyLabel(vL[i], set_.vrc == 3); }
+    EnableWindow(vC[6], set_.vcodec == 0); greyLabel(vL[6], set_.vcodec == 0);
+    EnableWindow(vC[8], set_.vcodec == 0); greyLabel(vL[8], set_.vcodec == 0);
     SetWindowTextW(vNote, rec.on ? L"Recording now: the changes count from the next recording." :
         set_.vcodec ? L"HEVC: about a third smaller than H.264 for the same picture. Windows' own player needs Microsoft's HEVC Video Extensions; VLC plays it as it is. No HEVC encoder: H.264."
                     : L"Settings an encoder cannot take, it leaves as its own: R says which encoder, and what it did not take.");
 }
 static LRESULT CALLBACK vidProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (LRESULT r; themed(h, m, w, l, r)) return r;
     switch (m) {
     case WM_HSCROLL:
         for (int i = 0; i < VROWS; i++) if (!VROW[i].items && (HWND)l == vC[i]) { set_.*VROW[i].v = VROW[i].lo + (int)SendMessageW(vC[i], TBM_GETPOS, 0, 0); SetWindowTextW(vL[i], vText(i).c_str()); }
@@ -2522,6 +2678,7 @@ static void openVideo() {
     SendMessageW(b, WM_SETFONT, (WPARAM)f, 0);
     b = CreateWindowExW(0, L"BUTTON", L"Close", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, z(374), z(y + 60), z(90), z(28), vid, (HMENU)(UINT_PTR)IDOK, hi, nullptr);
     SendMessageW(b, WM_SETFONT, (WPARAM)f, 0);
+    themeWindow(vid);
     showVideo();
 }
 // the Device settings window: one device's picture size, flips and turn, and its camera's own controls
@@ -2538,6 +2695,7 @@ static std::wstring ctlText(const Ctl& c) {
 }
 static void buildDevice();
 static LRESULT CALLBACK devProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (LRESULT r; themed(h, m, w, l, r)) return r;
     switch (m) {
     case WM_TIMER: if (devFor && devFor->gen != devGen) buildDevice(); return 0;   // (the device opened again: its controls may differ)
     case WM_HSCROLL:
@@ -2655,6 +2813,7 @@ static void buildDevice() {
     mk(L"STATIC", L"Saved for this device (in hdmiview.ini) and set again whenever it opens.", 0, 14, y + 4, 400, 20, 0);
     mk(L"BUTTON", L"Defaults", WS_TABSTOP, 410, y, 80, 28, DV_DEF);
     mk(L"BUTTON", L"Close", WS_TABSTOP | BS_DEFPUSHBUTTON, 500, y, 80, 28, IDOK);
+    themeWindow(devw);
     y += 40;
     RECT r = { 0, 0, z(594), z(y) };
     AdjustWindowRectExForDpi(&r, WS_POPUPWINDOW | WS_CAPTION, FALSE, WS_EX_TOOLWINDOW, (UINT)d);
@@ -2677,9 +2836,55 @@ static void openDevice(Capture* c) {
     buildDevice();
     SetTimer(devw, 1, 500, nullptr);
 }
+// The theme changed: a list made before keeps half of the old one (its chosen row white on white), so the windows
+// with lists are made again where they were
+static void reopenLists() {
+    const auto again = [](HWND& h, auto open) {
+        if (!h) return;
+        RECT r;
+        GetWindowRect(h, &r);
+        DestroyWindow(h);
+        open();
+        if (h) SetWindowPos(h, nullptr, r.left, r.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    };
+    Capture* const c = devFor;
+    again(vid, [] { openVideo(); });
+    again(devw, [c] { openDevice(c); });
+}
+static HWND aboutw;                             // (a window of its own: a message box is always light)
+static LRESULT CALLBACK aboutProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (LRESULT r; themed(h, m, w, l, r)) return r;
+    switch (m) {
+    case WM_COMMAND: if (LOWORD(w) == IDOK || LOWORD(w) == IDCANCEL) DestroyWindow(h); return 0;
+    case WM_CLOSE: DestroyWindow(h); return 0;
+    case WM_DESTROY: aboutw = nullptr; return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
 static void about() {
-    MessageBoxW(wnd, L"HDMI Viewer " VERSION L"\n\nShows, measures and records USB HDMI capture devices.\n\nWith sticks built on MacroSilicon's MS2109 it also reads what comes in at the HDMI socket, and follows it.\n\n"
-                     L"Settings: hdmiview.ini, beside the program. Pictures and videos: the captures folder.", L"About HDMI Viewer", MB_OK | MB_ICONINFORMATION);
+    if (aboutw) { SetForegroundWindow(aboutw); return; }
+    const int d = dpi();
+    auto z = [d](int v) { return MulDiv(v, d, 96); };
+    RECT r = { 0, 0, z(440), z(236) }, p;
+    AdjustWindowRectExForDpi(&r, WS_POPUPWINDOW | WS_CAPTION, FALSE, WS_EX_TOOLWINDOW, (UINT)d);
+    GetWindowRect(wnd, &p);
+    const HINSTANCE hi = GetModuleHandleW(nullptr);
+    aboutw = CreateWindowExW(WS_EX_TOOLWINDOW, L"hdmiviewAbout", L"About HDMI Viewer", WS_POPUPWINDOW | WS_CAPTION | WS_VISIBLE, p.left + z(60), p.top + z(80), r.right - r.left, r.bottom - r.top, wnd, nullptr, hi, nullptr);
+    static HFONT f;
+    NONCLIENTMETRICSW nc{};
+    nc.cbSize = sizeof nc;
+    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof nc, &nc, 0, (UINT)d);
+    if (f) DeleteObject(f);
+    f = CreateFontIndirectW(&nc.lfMessageFont);
+    HWND k = CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD | WS_VISIBLE | SS_ICON, z(16), z(16), 0, 0, aboutw, nullptr, hi, nullptr);
+    SendMessageW(k, STM_SETICON, (WPARAM)LoadIconW(hi, MAKEINTRESOURCEW(1)), 0);
+    k = CreateWindowExW(0, L"STATIC", L"HDMI Viewer " VERSION L"\n\nShows, measures and records USB HDMI capture devices and webcams.\n\nWith sticks built on MacroSilicon's MS2109 it also reads what comes in at the HDMI socket, and follows it.\n\n"
+                        L"Settings: hdmiview.ini, beside the program. Pictures and videos: the captures folder.", WS_CHILD | WS_VISIBLE, z(64), z(16), z(362), z(168), aboutw, nullptr, hi, nullptr);
+    SendMessageW(k, WM_SETFONT, (WPARAM)f, 0);
+    k = CreateWindowExW(0, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, z(336), z(194), z(90), z(28), aboutw, (HMENU)(UINT_PTR)IDOK, hi, nullptr);
+    SendMessageW(k, WM_SETFONT, (WPARAM)f, 0);
+    themeWindow(aboutw);
+    SetFocus(k);
 }
 static void playFile(const std::wstring& f) {
     if (rec.on) record();
@@ -2804,7 +3009,7 @@ static bool request(const std::wstring& q) {
     if (a[0] == L"play") { if (GetFileAttributesW(a[1].c_str()) == INVALID_FILE_ATTRIBUTES) return false; playFile(a[1]); return true; }
     if (a[0] == L"seek") { if (!playing) return false; play.seekTo = (LONGLONG)(_wtof(a[1].c_str()) * 1e7); return true; }
     if (a[0] == L"set") {                       // a setting by its name in hdmiview.ini, as from its window
-        for (auto& s : SAVED) if (a[1] == s.name) { set_.*s.v = std::clamp(_wtoi(a[2].c_str()), s.lo, s.hi); save(); if (vid) showVideo(); if (adj) showSliders(); InvalidateRect(wnd, nullptr, FALSE); return true; }
+        for (auto& s : SAVED) if (a[1] == s.name) { set_.*s.v = std::clamp(_wtoi(a[2].c_str()), s.lo, s.hi); save(); if (s.v == &Settings::theme) readTheme(); if (vid) showVideo(); if (adj) showSliders(); InvalidateRect(wnd, nullptr, FALSE); return true; }
         return false;
     }
     if (a[0] == L"do") { for (auto& d : DO) if (a[1] == d.name) { PostMessageW(wnd, WM_COMMAND, (WPARAM)d.id, 0); return true; } return false; }
@@ -2828,6 +3033,7 @@ static bool request(const std::wstring& q) {
     return false;
 }
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (LRESULT r; themedBar(h, m, w, l, r)) return r;
     switch (m) {
     case WM_APP:
         if (w == 2) {                           // the first picture, or the first of another size
@@ -2851,6 +3057,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_PAINT: paint(); return 0;
     case WM_ERASEBKGND: return 1;
+    case WM_CREATE: themeWindow(h); return 0;
+    case WM_SETTINGCHANGE: if (w == SPI_SETHIGHCONTRAST || (l && !lstrcmpiW((const wchar_t*)l, L"ImmersiveColorSet"))) readTheme(); break;
     case WM_SIZE: InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize = { 320, 240 }; return 0;
     case WM_DPICHANGED: { const RECT* r = (const RECT*)l; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); return 0; }
@@ -3045,6 +3253,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     RegisterClassExW(&wa);
     wa.lpfnWndProc = devProc; wa.lpszClassName = L"hdmiviewDevice";
     RegisterClassExW(&wa);
+    wa.lpfnWndProc = aboutProc; wa.lpszClassName = L"hdmiviewAbout";
+    RegisterClassExW(&wa);
+    readTheme();
     makeMenus();
     if (set_.x != CW_USEDEFAULT) {              // (a monitor gone since: where Windows likes)
         const RECT r = { set_.x, set_.y, set_.x + set_.w, set_.y + set_.h };
@@ -3065,6 +3276,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
         if (adj && IsDialogMessageW(adj, &msg)) continue;
         if (vid && IsDialogMessageW(vid, &msg)) continue;
         if (devw && IsDialogMessageW(devw, &msg)) continue;
+        if (aboutw && IsDialogMessageW(aboutw, &msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

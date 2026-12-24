@@ -1,12 +1,16 @@
 # HDMI Viewer
 
-Shows, measures and records a USB HDMI capture stick on Windows 10/11. One `hdmiview.exe`, nothing to
+Shows, measures and records **USB HDMI capture sticks and webcams** on Windows 10/11. One `hdmiview.exe`, nothing to
 install. Get it from [Releases](https://github.com/WacKEDmaN/hdmiview/releases/latest): unzip it into a folder of its own
 and run it (it keeps its settings and recordings there). Or build it: `build.cmd` (MinGW-w64).
 
-- It finds the capture stick by itself and never opens a webcam unless you pick one.
+- **Webcams work too**, by themselves or together with a capture stick in one scene: pick one in the Input menu, and
+  **D** has its picture size, brightness, focus, exposure and the rest.
+- It finds a capture stick by itself. A webcam is never opened unless you pick it, or put it in a scene.
 - Sticks with MacroSilicon's MS2109 chip also say what comes in at their HDMI socket (size, rate, dot
   clock). The capture size, rate and shape then follow the input.
+- Light or dark, as Windows is set, and it changes when Windows does (`theme=1` in `hdmiview.ini`: always light, 2:
+  always dark).
 - Press **F1** for the keys; right click for the menu, also in full screen.
 
 | Key | |
