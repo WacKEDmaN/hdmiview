@@ -1,0 +1,7 @@
+# Built here
+*.exe
+*.res
+
+# Your own: recordings, screenshots, and settings (they name your devices)
+/captures/
+*.ini
